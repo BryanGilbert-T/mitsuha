@@ -40,11 +40,39 @@ def test_demo_assets_bundle_integrity() -> None:
 
 
 def test_syntax_and_week4_notebook_json() -> None:
-    """Always verify app.py, interactive_court.py compile cleanly and notebook 04 JSON is valid."""
+    """Always verify app.py, interactive_court.py, make_promo_video.py compile cleanly and notebook 04 JSON is valid."""
     py_compile.compile(str(ROOT / "src" / "interactive_court.py"), doraise=True)
+    py_compile.compile(str(ROOT / "src" / "make_promo_video.py"), doraise=True)
     py_compile.compile(str(ROOT / "app.py"), doraise=True)
     nb = json.loads((ROOT / "notebooks" / "04_week4_launch_demo.ipynb").read_text(encoding="utf-8"))
-    assert len(nb["cells"]) >= 6
+    assert len(nb["cells"]) >= 8
+
+
+def test_promo_video_audio_and_interpolation() -> None:
+    """Verify 30-FPS trajectory interpolation and procedural ducked music WAV synthesis."""
+    import wave
+    import numpy as np
+    from src.make_promo_video import PROMO_SCENES, generate_background_music_wav, interpolate_array_30fps
+
+    assert len(PROMO_SCENES) == 6
+    src_arr = np.linspace(0.0, 10.0, 21, dtype=np.float32).reshape(21, 1)
+    dst_arr = interpolate_array_30fps(src_arr, target_frames=61)
+    assert dst_arr.shape == (61, 1)
+    assert np.isclose(float(dst_arr[0, 0]), 0.0)
+    assert np.isclose(float(dst_arr[-1, 0]), 10.0)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        wav_p = generate_background_music_wav(
+            Path(tmp) / "bed.wav",
+            duration_sec=4.0,
+            speech_windows=[(0.5, 3.0)],
+            sample_rate=22050,
+        )
+        assert wav_p.exists() and wav_p.stat().st_size > 100_000
+        with wave.open(str(wav_p), "rb") as wf:
+            assert wf.getnchannels() == 2
+            assert wf.getframerate() == 22050
+            assert wf.getnframes() == 4 * 22050
 
 
 def test_interactive_plotly_and_gradio_smoke() -> None:
@@ -105,5 +133,6 @@ def test_interactive_plotly_and_gradio_smoke() -> None:
 if __name__ == "__main__":
     test_demo_assets_bundle_integrity()
     test_syntax_and_week4_notebook_json()
+    test_promo_video_audio_and_interpolation()
     test_interactive_plotly_and_gradio_smoke()
     print("ALL WEEK 4 TESTS PASSED!")
