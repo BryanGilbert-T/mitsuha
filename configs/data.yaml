@@ -1,0 +1,46 @@
+# Mitsuha Week 1 Data & Court Configuration
+project: mitsuha
+season: "2015-16"
+
+warriors:
+  team_id: 1610612744
+  abbreviation: "GSW"
+  name: "Golden State Warriors"
+  # Core 2015-16 rotation (NBA player IDs)
+  core_players:
+    201939: { name: "Stephen Curry", jersey: "30", pos: "G" }
+    202691: { name: "Klay Thompson", jersey: "11", pos: "G" }
+    203110: { name: "Draymond Green", jersey: "23", pos: "F" }
+    203084: { name: "Harrison Barnes", jersey: "40", pos: "F" }
+    2738:   { name: "Andre Iguodala", jersey: "9", pos: "F" }
+    101106: { name: "Andrew Bogut", jersey: "12", pos: "C" }
+    2733:   { name: "Shaun Livingston", jersey: "34", pos: "G" }
+    2571:   { name: "Leandro Barbosa", jersey: "19", pos: "G" }
+    201578: { name: "Marreese Speights", jersey: "5", pos: "C" }
+    203105: { name: "Festus Ezeli", jersey: "31", pos: "C" }
+
+sportvu:
+  hf_dataset: "dcayton/nba_tracking_data_15_16"
+  hf_config: "large"          # Stream 'large' to collect Warriors games without downloading all 600+ games
+  raw_hz: 25
+  target_hz: 5                # Downsample 25 Hz -> 5 Hz (dt = 0.2s)
+  min_duration_sec: 3.0       # Minimum half-court possession length (15 frames at 5 Hz)
+  max_duration_sec: 20.0      # Maximum half-court possession length (100 frames at 5 Hz)
+  max_games_week1: 15         # Good target for ~1,200-1,800 half-court Warriors possessions
+
+court:
+  length_ft: 94.0
+  width_ft: 50.0
+  half_x_ft: 47.0
+  right_hoop_x: 88.75
+  right_hoop_y: 25.0
+  left_hoop_x: 5.25
+  left_hoop_y: 25.0
+  three_arc_radius_ft: 23.75
+  corner_three_y_margin_ft: 3.0
+
+splits:
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+  seed: 42

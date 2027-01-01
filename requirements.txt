@@ -1,0 +1,24 @@
+# Core scientific & ML stack
+numpy>=1.26.0
+pandas>=2.1.0
+scipy>=1.11.0
+pyarrow>=14.0.0
+pyyaml>=6.0.1
+tqdm>=4.66.0
+
+# NBA data & Hugging Face tracking
+datasets>=2.19.0
+huggingface_hub>=0.23.0
+nba_api>=1.4.1
+requests>=2.31.0
+
+# Visualization & animation
+matplotlib>=3.8.0
+Pillow>=10.0.0
+plotly>=5.20.0
+
+# Week 2-3 ML & RL (installed upfront for Colab convenience)
+torch>=2.2.0
+scikit-learn>=1.4.0
+xgboost>=2.0.0
+wandb>=0.17.0

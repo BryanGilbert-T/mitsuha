@@ -1,0 +1,44 @@
+# Mitsuha — Counterfactual Multi-Agent RL Defense vs. the 73–9 Warriors
+
+**Mitsuha** trains a 5-agent cooperative Multi-Agent RL (**MAPPO**) defense to guard **real 25-FPS SportVU tracking possessions** of the historic **2015–16 (73–9) Golden State Warriors** (Steph Curry, Klay Thompson, Draymond Green, Harrison Barnes, Andre Iguodala).
+
+Instead of synthetic AI-vs-AI or naive frozen replays, Mitsuha evaluates defenses using a **calibrated Court-Wide Expected Possession Value (EPV)** model grounded in real NBA defender-distance shooting stats (`nba_api`) + a **Reactive Warriors Brain** (pass/shoot & drive-lane steering) so bad rotations immediately get punished by open shooters.
+
+---
+
+## Project Architecture
+
+```text
+mitsuha/
+├── configs/
+│   └── data.yaml                 # 2015-16 Warriors constants, court bounds, splits
+├── src/
+│   ├── fetch_nba_stats.py        # Pulls & caches 2015-16 Warriors defender-distance gravity
+│   ├── parse_sportvu.py          # Streams/parses real 2015-16 SportVU half-court possessions (5 Hz)
+│   └── visualize.py              # Regulation NBA half-court & animated Ghost Replay renderer
+├── notebooks/
+│   └── 01_day1_quickstart.ipynb  # Ready-to-run Google Colab Pro Day 1 notebook
+├── tests/
+│   └── test_week1.py             # Unit tests & court-renderer sanity check
+└── requirements.txt
+```
+
+---
+
+## Day 1 Quickstart (Google Colab Pro)
+
+1. Push this repository to GitHub (or upload `notebooks/01_day1_quickstart.ipynb` directly to Google Colab Pro).
+2. Create a folder `mitsuha/` in your Google Drive (`MyDrive/mitsuha/`).
+3. Open `notebooks/01_day1_quickstart.ipynb` in Colab Pro (**CPU** or **L4** runtime is plenty for Week 1) and run all cells to:
+   - Fetch and cache 2015–16 Warriors shooter gravity tables (`warriors_gravity.parquet`).
+   - Stream real 2015–16 Warriors SportVU possessions (`dcayton/nba_tracking_data_15_16`) or load raw JSON logs (`sealneaward/nba-movement-data`).
+   - Render your first animated 73–9 Golden State Warriors half-court play!
+
+---
+
+## 4-Week Roadmap
+
+- **Week 1 (Active):** Real 2015–16 SportVU data ingestion, `nba_api` shooter gravity, and animated half-court replay viewer.
+- **Week 2:** Decomposed Court-Wide EPV model, vectorized 5-defender NBA physics environment, Reactive Pass/Shot Brain + drive-lane steering, and Real NBA / Man-to-Man / Switch-All baselines.
+- **Week 3:** 5-Agent CTDE MAPPO training on Colab Pro (L4/A100), gravity ablations, physics sanity checks, and emergent basketball tactics analytics.
+- **Week 4:** Interactive Hugging Face Space (Real NBA Defense vs. Mitsuha Ghost overlay + live EPV curves & threat rings) and demo launch.
