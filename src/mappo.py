@@ -380,7 +380,7 @@ class MAPPOCritic(nn.Module):
         h_def = tokens[:, 1:6, :].mean(dim=1)
         h_off = tokens[:, 6:11, :].mean(dim=1)
         val = self.val_head(torch.cat([h_glob, h_def, h_off], dim=-1)).squeeze(-1)
-        return val.reshape(*lead_shape)
+        return val.reshape(lead_shape)
 
 
 @dataclass
