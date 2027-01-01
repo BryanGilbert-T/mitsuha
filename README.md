@@ -11,15 +11,21 @@ Instead of synthetic AI-vs-AI or naive frozen replays, Mitsuha evaluates defense
 ```text
 mitsuha/
 ├── configs/
-│   └── data.yaml                 # 2015-16 Warriors constants, court bounds, splits
+│   └── data.yaml                    # 2015-16 Warriors constants, court bounds, splits
 ├── src/
-│   ├── fetch_nba_stats.py        # Pulls & caches 2015-16 Warriors defender-distance gravity
-│   ├── parse_sportvu.py          # Streams/parses real 2015-16 SportVU half-court possessions (5 Hz)
-│   └── visualize.py              # Regulation NBA half-court & animated Ghost Replay renderer
+│   ├── fetch_nba_stats.py           # Pulls & caches 2015-16 Warriors defender-distance gravity
+│   ├── parse_sportvu.py             # Downloads & parses real 2015-16 Warriors SportVU plays (5 Hz)
+│   ├── build_dataset.py             # Game-level 70/15/15 train/val/test split builder (zero leakage)
+│   ├── epv_model.py                 # Calibrated Court-Wide EPV model (shot + pass-lane + rim-drive)
+│   ├── env_basketball.py            # 5-Defender NBA Physics Env + Reactive Warriors Offense Brain
+│   ├── baselines.py                 # Real NBA / Man-to-Man / Switch-All / Naive Collapse evaluator
+│   └── visualize.py                 # Regulation NBA half-court & animated Ghost Replay renderer
 ├── notebooks/
-│   └── 01_day1_quickstart.ipynb  # Ready-to-run Google Colab Pro Day 1 notebook
+│   ├── 01_day1_quickstart.ipynb     # Google Colab Pro Day 1 data & animation quickstart
+│   └── 02_week2_epv_and_env.ipynb   # Week 2 dataset scale-up, EPV heatmaps & baseline benchmarks
 ├── tests/
-│   └── test_week1.py             # Unit tests & court-renderer sanity check
+│   ├── test_week1.py                # Week 1 data & parser tests
+│   └── test_week2.py                # Week 2 EPV, NBA physics, Reactive Brain & baseline tests
 └── requirements.txt
 ```
 
@@ -38,7 +44,7 @@ mitsuha/
 
 ## 4-Week Roadmap
 
-- **Week 1 (Active):** Real 2015–16 SportVU data ingestion, `nba_api` shooter gravity, and animated half-court replay viewer.
-- **Week 2:** Decomposed Court-Wide EPV model, vectorized 5-defender NBA physics environment, Reactive Pass/Shot Brain + drive-lane steering, and Real NBA / Man-to-Man / Switch-All baselines.
+- **Week 1 (Complete):** Real 2015–16 SportVU `.7z` Warriors ingestion (all 42 archived games), `nba_api` shooter gravity, game-level train/val/test splitter, and animated half-court replay viewer.
+- **Week 2 (Ready — Run `02_week2_epv_and_env.ipynb`):** Decomposed Court-Wide EPV model, 5-defender NBA physics environment, Reactive Pass/Shot Brain + drive-lane steering, and Real NBA / Man-to-Man / Switch-All / Naive baselines.
 - **Week 3:** 5-Agent CTDE MAPPO training on Colab Pro (L4/A100), gravity ablations, physics sanity checks, and emergent basketball tactics analytics.
 - **Week 4:** Interactive Hugging Face Space (Real NBA Defense vs. Mitsuha Ghost overlay + live EPV curves & threat rings) and demo launch.
