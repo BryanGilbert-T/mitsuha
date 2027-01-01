@@ -465,7 +465,7 @@ def _draw_court_on_ax(ax, blueprint: bool = False) -> None:
     ax.plot([90.0, 90.0], [22.0, 28.0], color="#475569" if blueprint else "#1e293b", lw=3.0, zorder=3)
     ax.add_patch(Circle((88.75, 25.0), radius=0.75, facecolor="none", edgecolor="#ea580c", lw=2.2, zorder=4))
 
-    ax.set_xlim(46.0, 95.0)
+    ax.set_xlim(42.5, 95.0)
     ax.set_ylim(-1.0, 51.0)
     ax.set_aspect("equal")
     ax.axis("off")
@@ -713,7 +713,7 @@ def generate_promo_video(
                                 alpha=_ease_out((u - 0.1) * 2.2),
                             )
 
-                            ax_c = fig.add_axes([0.52, 0.13, 0.44, 0.78])
+                            ax_c = fig.add_axes([0.52, 0.145, 0.44, 0.76])
                             _draw_court_on_ax(ax_c, blueprint=False)
                             pi = min(fi, naive_off_30.shape[0] - 1)
                             for j in range(5):
@@ -727,6 +727,15 @@ def generate_promo_video(
                                 ax_c.text(naive_def_30[pi, j, 0], naive_def_30[pi, j, 1], f"N{j+1}", color="#0f172a", fontsize=7.5, fontweight="bold", ha="center", va="center", zorder=6)
                             ax_c.add_patch(Circle((naive_ball_30[pi, 0], naive_ball_30[pi, 1]), radius=0.85, facecolor="#f97316", edgecolor="#431407", lw=1.5, zorder=9))
                             ax_c.set_title("Naive Paint-Collapse vs. Reactive Warriors Brain", color=AMBER, fontsize=12.5, fontweight="bold", pad=8)
+                            fig.text(
+                                0.74,
+                                0.112,
+                                "Blue/Gold: Warriors   ·   Amber N1–N5: Naive Collapse   ·   Red Halo: Open Shot Threat",
+                                color="#cbd5e1",
+                                fontsize=8.8,
+                                fontweight="bold",
+                                ha="center",
+                            )
 
                             if fi >= naive_off_30.shape[0] - 1 and naive_tr.reactive_triggered:
                                 fig.patches.append(
@@ -774,7 +783,7 @@ def generate_promo_video(
                             hi = min(fi, n_hero - 1)
                             fig.text(0.50, 0.93, "REAL NBA DEFENSE (RED)  vs.  MITSUHA ENTITY-ATTENTION MAPPO v2 (CYAN)", color=TEXT_WHITE, fontsize=16, fontweight="bold", ha="center")
 
-                            ax_c = fig.add_axes([0.04, 0.11, 0.50, 0.79])
+                            ax_c = fig.add_axes([0.04, 0.145, 0.50, 0.755])
                             _draw_court_on_ax(ax_c, blueprint=False)
                             t_tr = max(0, hi - 18)
                             for j in range(5):
@@ -793,6 +802,15 @@ def generate_promo_video(
                             bz = float(np.clip(hero_ball_30[hi, 2], 0.0, 18.0))
                             ax_c.add_patch(Circle((hero_ball_30[hi, 0], hero_ball_30[hi, 1]), radius=0.68 + 0.04 * bz, facecolor="#f97316", edgecolor="#431407", lw=1.5, zorder=9))
                             ax_c.set_title(f"Unseen Test Play: GSW @ IND ({mappo_tr.possession_id})  |  t = {u * mappo_tr.possession.duration_sec:.1f}s", color="#cbd5e1", fontsize=11, fontweight="bold", pad=6)
+                            fig.text(
+                                0.29,
+                                0.110,
+                                "Blue/Gold: Warriors   ·   Red: Real NBA   ·   Cyan G1–G5: Mitsuha AI   ·   Red Halo: EPV Threat",
+                                color="#cbd5e1",
+                                fontsize=8.8,
+                                fontweight="bold",
+                                ha="center",
+                            )
 
                             ax_e = fig.add_axes([0.58, 0.49, 0.38, 0.36])
                             ax_e.set_facecolor(CARD_BG)
