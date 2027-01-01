@@ -34,11 +34,11 @@ import numpy as np
 from src.epv_model import CourtWideEPVModel, EPVBreakdown
 from src.parse_sportvu import HalfCourtPossession, RIGHT_HOOP
 
-# Regulation half-court playable bounds (x in [47, 93.5], y in [0.5, 49.5])
-COURT_X_MIN = 47.0
-COURT_X_MAX = 93.5
-COURT_Y_MIN = 0.5
-COURT_Y_MAX = 49.5
+# Regulation half-court playable bounds (5 ft transition buffer behind x=47 midcourt line)
+COURT_X_MIN = 42.0
+COURT_X_MAX = 93.8
+COURT_Y_MIN = 0.2
+COURT_Y_MAX = 49.8
 
 
 @dataclass
@@ -70,6 +70,10 @@ class EnvConfig:
     reactive_trigger_penalty: float = 0.25
     overlap_penalty: float = 0.02
     overlap_dist_thresh: float = 2.2
+
+    # Ablation flag: when True, masks player-specific shooting gravity & threat values
+    # in agent observations/state while STILL evaluating true Warriors gravity in EPV!
+    gravity_blind: bool = False
 
 
 def _clip_vectors_norm(vecs: np.ndarray, max_norm: float) -> np.ndarray:
@@ -134,6 +138,8 @@ class WarriorsDefenseEnv:
         self.t = 0
         self.done = False
         self.def_pos = self.poss.def_pos[0].astype(np.float32).copy()
+        self.def_pos[:, 0] = np.clip(self.def_pos[:, 0], COURT_X_MIN, COURT_X_MAX)
+        self.def_pos[:, 1] = np.clip(self.def_pos[:, 1], COURT_Y_MIN, COURT_Y_MAX)
         self.def_vel = _clip_vectors_norm(self.poss.def_vel[0].astype(np.float32).copy(), self.cfg.v_max)
         self.off_pos_curr = self.poss.off_pos[0].astype(np.float32).copy()
         self.off_vel_curr = self.poss.off_vel[0].astype(np.float32).copy()
@@ -328,8 +334,13 @@ class WarriorsDefenseEnv:
             dv = _clip_vectors_norm(v_target - self.def_vel, self.cfg.a_max * dt)
             new_vel = _clip_vectors_norm(self.def_vel + dv, self.cfg.v_max)
             raw_pos = self.def_pos + new_vel * dt
-            self.def_pos, overlap_count = self._resolve_collisions(raw_pos, self.off_pos_curr)
-            self.def_vel = _clip_vectors_norm((self.def_pos - prev_def_pos) / max(dt, 1e-4), self.cfg.v_max)
+            resolved_pos, overlap_count = self._resolve_collisions(raw_pos, self.off_pos_curr)
+            # Guarantee post-collision displacement never violates physical max speed v_max
+            step_disp = _clip_vectors_norm(resolved_pos - prev_def_pos, self.cfg.v_max * dt)
+            self.def_pos = prev_def_pos + step_disp
+            self.def_pos[:, 0] = np.clip(self.def_pos[:, 0], COURT_X_MIN, COURT_X_MAX)
+            self.def_pos[:, 1] = np.clip(self.def_pos[:, 1], COURT_Y_MIN, COURT_Y_MAX)
+            self.def_vel = (self.def_pos - prev_def_pos) / max(dt, 1e-4)
 
         self.t = next_t
 
@@ -416,9 +427,14 @@ class WarriorsDefenseEnv:
                 obs[i, idx + 2 : idx + 4] = self.off_vel_curr[j] * inv_v
                 obs[i, idx + 4] = float(np.linalg.norm(self.off_pos_curr[j] - RIGHT_HOOP)) * inv_court
                 obs[i, idx + 5] = 1.0 if j == bd.ball_handler_idx else 0.0
-                obs[i, idx + 6] = self._off_gravity_feats[j, 0]
-                obs[i, idx + 7] = self._off_gravity_feats[j, 1]
-                obs[i, idx + 8] = float(bd.player_threats[j]) / 1.5
+                if self.cfg.gravity_blind:
+                    obs[i, idx + 6] = 0.35
+                    obs[i, idx + 7] = 0.50
+                    obs[i, idx + 8] = 0.65
+                else:
+                    obs[i, idx + 6] = self._off_gravity_feats[j, 0]
+                    obs[i, idx + 7] = self._off_gravity_feats[j, 1]
+                    obs[i, idx + 8] = float(bd.player_threats[j]) / 1.5
                 idx += 9
 
             # Other 4 teammate defenders (4 * 4 = 16)
@@ -452,9 +468,14 @@ class WarriorsDefenseEnv:
             state[idx : idx + 2] = (self.off_pos_curr[j] - RIGHT_HOOP) * inv_court
             state[idx + 2 : idx + 4] = self.off_vel_curr[j] * inv_v
             state[idx + 4] = 1.0 if j == bd.ball_handler_idx else 0.0
-            state[idx + 5] = self._off_gravity_feats[j, 0]
-            state[idx + 6] = self._off_gravity_feats[j, 1]
-            state[idx + 7] = float(bd.player_threats[j]) / 1.5
+            if self.cfg.gravity_blind:
+                state[idx + 5] = 0.35
+                state[idx + 6] = 0.50
+                state[idx + 7] = 0.65
+            else:
+                state[idx + 5] = self._off_gravity_feats[j, 0]
+                state[idx + 6] = self._off_gravity_feats[j, 1]
+                state[idx + 7] = float(bd.player_threats[j]) / 1.5
             idx += 8
 
         # Ball + shot clock (4)

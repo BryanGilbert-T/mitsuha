@@ -19,13 +19,17 @@ mitsuha/
 │   ├── epv_model.py                 # Calibrated Court-Wide EPV model (shot + pass-lane + rim-drive)
 │   ├── env_basketball.py            # 5-Defender NBA Physics Env + Reactive Warriors Offense Brain
 │   ├── baselines.py                 # Real NBA / Man-to-Man / Switch-All / Naive Collapse evaluator
+│   ├── mappo.py                     # 5-Agent CTDE MAPPO trainer, BC warm-start & checkpoint wrapper
+│   ├── analytics.py                 # Emergent NBA tactics, gravity separation & physics sanity suite
 │   └── visualize.py                 # Regulation NBA half-court & animated Ghost Replay renderer
 ├── notebooks/
 │   ├── 01_day1_quickstart.ipynb     # Google Colab Pro Day 1 data & animation quickstart
-│   └── 02_week2_epv_and_env.ipynb   # Week 2 dataset scale-up, EPV heatmaps & baseline benchmarks
+│   ├── 02_week2_epv_and_env.ipynb   # Week 2 dataset scale-up, EPV heatmaps & baseline benchmarks
+│   └── 03_week3_mappo_training.ipynb # Week 3 GPU CTDE MAPPO training, gravity ablation & highlights
 ├── tests/
 │   ├── test_week1.py                # Week 1 data & parser tests
-│   └── test_week2.py                # Week 2 EPV, NBA physics, Reactive Brain & baseline tests
+│   ├── test_week2.py                # Week 2 EPV, NBA physics, Reactive Brain & baseline tests
+│   └── test_week3.py                # Week 3 ablation, tactics analytics & CTDE MAPPO tests
 └── requirements.txt
 ```
 
@@ -45,6 +49,6 @@ mitsuha/
 ## 4-Week Roadmap
 
 - **Week 1 (Complete):** Real 2015–16 SportVU `.7z` Warriors ingestion (all 42 archived games), `nba_api` shooter gravity, game-level train/val/test splitter, and animated half-court replay viewer.
-- **Week 2 (Ready — Run `02_week2_epv_and_env.ipynb`):** Decomposed Court-Wide EPV model, 5-defender NBA physics environment, Reactive Pass/Shot Brain + drive-lane steering, and Real NBA / Man-to-Man / Switch-All / Naive baselines.
-- **Week 3:** 5-Agent CTDE MAPPO training on Colab Pro (L4/A100), gravity ablations, physics sanity checks, and emergent basketball tactics analytics.
+- **Week 2 (Complete):** Decomposed Court-Wide EPV model, 5-defender NBA physics environment, Reactive Pass/Shot Brain + drive-lane steering, and Real NBA / Man-to-Man / Switch-All / Naive baselines.
+- **Week 3 (Ready — Run `03_week3_mappo_training.ipynb` on Colab Pro L4/A100):** 5-Agent CTDE MAPPO training with BC warm-start, Gravity vs. No-Gravity ablation, physics sanity checks, and emergent basketball tactics analytics.
 - **Week 4:** Interactive Hugging Face Space (Real NBA Defense vs. Mitsuha Ghost overlay + live EPV curves & threat rings) and demo launch.

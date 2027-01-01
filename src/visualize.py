@@ -8,6 +8,7 @@ defenders (Cyan), dynamic ball height scaling, and optional per-player EPV threa
 from __future__ import annotations
 
 import io
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -15,7 +16,8 @@ import matplotlib
 import numpy as np
 from PIL import Image
 
-matplotlib.use("Agg")
+if "ipykernel" not in sys.modules and "inline" not in matplotlib.get_backend().lower():
+    matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import Arc, Circle, Rectangle
 
