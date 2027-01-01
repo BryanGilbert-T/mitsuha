@@ -87,8 +87,15 @@ class WarriorsDefenseEnv:
     """5-agent cooperative MARL environment defending real 2015-16 Warriors possessions."""
 
     NUM_AGENTS = 5
-    OBS_DIM = 70    # 4 self + 5 ball + 5*9 offense + 4*4 teammates
-    STATE_DIM = 66  # 5*4 defense + 5*8 offense + 4 ball + 2 epv summary
+    SELF_DIM = 9
+    OFF_TOK_DIM = 13
+    TM_TOK_DIM = 6
+    OBS_DIM = SELF_DIM + 5 * OFF_TOK_DIM + 4 * TM_TOK_DIM  # 9 + 65 + 24 = 98
+
+    STATE_DEF_DIM = 5
+    STATE_OFF_DIM = 11
+    STATE_GLOB_DIM = 6
+    STATE_DIM = 5 * STATE_DEF_DIM + 5 * STATE_OFF_DIM + STATE_GLOB_DIM  # 25 + 55 + 6 = 86
     ACTION_DIM = 2  # normalized target velocity (vx, vy) in unit disk / [-1, 1]^2
 
     def __init__(
@@ -394,7 +401,7 @@ class WarriorsDefenseEnv:
         return obs, state, reward, self.done, info
 
     def _build_observations(self) -> np.ndarray:
-        """Build `(5, 70)` egocentric normalized observations for CTDE MAPPO actors."""
+        """Build `(5, 98)` egocentric relational entity-token observations for Attention-MAPPO."""
         assert self.last_epv is not None
         bd = self.last_epv
         obs = np.zeros((5, self.OBS_DIM), dtype=np.float32)
@@ -406,85 +413,107 @@ class WarriorsDefenseEnv:
         ball_z_norm = float(np.clip(self.ball_pos_curr[2] / 15.0, 0.0, 1.5))
         ball_rim_norm = float(np.linalg.norm(ball_xy - RIGHT_HOOP)) * inv_court
 
+        # Precompute defender-to-offense distance matrix (5, 5) and Warrior hoop vectors
+        def_off_diff = self.off_pos_curr[None, :, :] - self.def_pos[:, None, :]  # (5_def, 5_off, 2)
+        def_off_dist = np.linalg.norm(def_off_diff, axis=-1)                     # (5_def, 5_off)
+        def_min_off_dist = np.min(def_off_dist, axis=1)                          # (5_def,)
+
+        to_hoop_off = RIGHT_HOOP[None, :] - self.off_pos_curr                    # (5_off, 2)
+        off_rim_dist = np.linalg.norm(to_hoop_off, axis=-1)                      # (5_off,)
+        off_hoop_dir = to_hoop_off / np.maximum(off_rim_dist[:, None], 1e-4)     # (5_off, 2)
+
         for i in range(5):
             idx = 0
-            # Self state (4)
-            rel_hoop = (self.def_pos[i] - RIGHT_HOOP) * inv_court
-            obs[i, idx : idx + 2] = rel_hoop
+            # Self + ball context (9)
+            obs[i, idx : idx + 2] = (self.def_pos[i] - RIGHT_HOOP) * inv_court
             obs[i, idx + 2 : idx + 4] = self.def_vel[i] * inv_v
-            idx += 4
+            obs[i, idx + 4 : idx + 6] = (ball_xy - self.def_pos[i]) * inv_court
+            obs[i, idx + 6] = ball_z_norm
+            obs[i, idx + 7] = sc_norm
+            obs[i, idx + 8] = ball_rim_norm
+            idx += self.SELF_DIM
 
-            # Ball state (5)
-            obs[i, idx : idx + 2] = (ball_xy - self.def_pos[i]) * inv_court
-            obs[i, idx + 2] = ball_z_norm
-            obs[i, idx + 3] = sc_norm
-            obs[i, idx + 4] = ball_rim_norm
-            idx += 5
+            # Nearest teammate (k != i) distance to each Warrior j
+            tm_mask = np.ones(5, dtype=bool)
+            tm_mask[i] = False
+            nearest_tm_to_off = np.min(def_off_dist[tm_mask], axis=0)  # (5_off,)
 
-            # All 5 Warriors (5 * 9 = 45)
+            # 5 Offense Entity Tokens (5 * 13 = 65)
             for j in range(5):
-                obs[i, idx : idx + 2] = (self.off_pos_curr[j] - self.def_pos[i]) * inv_court
-                obs[i, idx + 2 : idx + 4] = self.off_vel_curr[j] * inv_v
-                obs[i, idx + 4] = float(np.linalg.norm(self.off_pos_curr[j] - RIGHT_HOOP)) * inv_court
-                obs[i, idx + 5] = 1.0 if j == bd.ball_handler_idx else 0.0
+                d_ij = float(def_off_dist[i, j])
+                cov_margin = float(np.clip((nearest_tm_to_off[j] - d_ij) / 20.0, -1.0, 1.0))
+                obs[i, idx : idx + 2] = def_off_diff[i, j] * inv_court
+                obs[i, idx + 2] = d_ij * inv_court
+                obs[i, idx + 3 : idx + 5] = self.off_vel_curr[j] * inv_v
+                obs[i, idx + 5] = float(off_rim_dist[j]) * inv_court
+                obs[i, idx + 6 : idx + 8] = off_hoop_dir[j]
+                obs[i, idx + 8] = 1.0 if j == bd.ball_handler_idx else 0.0
+                obs[i, idx + 9] = cov_margin
                 if self.cfg.gravity_blind:
-                    obs[i, idx + 6] = 0.35
-                    obs[i, idx + 7] = 0.50
-                    obs[i, idx + 8] = 0.65
+                    obs[i, idx + 10] = 0.35
+                    obs[i, idx + 11] = 0.50
+                    obs[i, idx + 12] = 0.65
                 else:
-                    obs[i, idx + 6] = self._off_gravity_feats[j, 0]
-                    obs[i, idx + 7] = self._off_gravity_feats[j, 1]
-                    obs[i, idx + 8] = float(bd.player_threats[j]) / 1.5
-                idx += 9
+                    obs[i, idx + 10] = self._off_gravity_feats[j, 0]
+                    obs[i, idx + 11] = self._off_gravity_feats[j, 1]
+                    obs[i, idx + 12] = float(bd.player_threats[j]) / 1.5
+                idx += self.OFF_TOK_DIM
 
-            # Other 4 teammate defenders (4 * 4 = 16)
+            # 4 Teammate Entity Tokens (4 * 6 = 24)
             for k in range(5):
                 if k == i:
                     continue
-                obs[i, idx : idx + 2] = (self.def_pos[k] - self.def_pos[i]) * inv_court
-                obs[i, idx + 2 : idx + 4] = self.def_vel[k] * inv_v
-                idx += 4
+                rel_tm = self.def_pos[k] - self.def_pos[i]
+                d_ik = float(np.linalg.norm(rel_tm))
+                obs[i, idx : idx + 2] = rel_tm * inv_court
+                obs[i, idx + 2] = d_ik * inv_court
+                obs[i, idx + 3 : idx + 5] = self.def_vel[k] * inv_v
+                obs[i, idx + 5] = float(def_min_off_dist[k]) * inv_court
+                idx += self.TM_TOK_DIM
 
         return obs
 
     def _build_global_state(self) -> np.ndarray:
-        """Build `(66,)` centralized state vector for the CTDE MAPPO critic."""
+        """Build `(86,)` structured entity-token global state for the Centralized Attention Critic."""
         assert self.last_epv is not None
         bd = self.last_epv
         state = np.zeros(self.STATE_DIM, dtype=np.float32)
 
         inv_court = 1.0 / 47.0
         inv_v = 1.0 / self.cfg.v_max
+        def_off_dist = np.linalg.norm(self.off_pos_curr[None, :, :] - self.def_pos[:, None, :], axis=-1)
+        def_min_off_dist = np.min(def_off_dist, axis=1)
         idx = 0
 
-        # 5 defenders: pos rel hoop + vel (20)
+        # 5 Defender Entity Tokens (5 * 5 = 25)
         for i in range(5):
             state[idx : idx + 2] = (self.def_pos[i] - RIGHT_HOOP) * inv_court
             state[idx + 2 : idx + 4] = self.def_vel[i] * inv_v
-            idx += 4
+            state[idx + 4] = float(def_min_off_dist[i]) * inv_court
+            idx += self.STATE_DEF_DIM
 
-        # 5 Warriors: pos rel hoop + vel + is_bh + gravity(2) + threat (40)
+        # 5 Offense Entity Tokens (5 * 11 = 55)
         for j in range(5):
             state[idx : idx + 2] = (self.off_pos_curr[j] - RIGHT_HOOP) * inv_court
             state[idx + 2 : idx + 4] = self.off_vel_curr[j] * inv_v
-            state[idx + 4] = 1.0 if j == bd.ball_handler_idx else 0.0
+            state[idx + 4] = float(np.linalg.norm(self.off_pos_curr[j] - RIGHT_HOOP)) * inv_court
+            state[idx + 5] = 1.0 if j == bd.ball_handler_idx else 0.0
+            state[idx + 6] = float(bd.closest_def_dist[j]) * inv_court
+            state[idx + 7] = float(bd.pass_probs[j])
             if self.cfg.gravity_blind:
-                state[idx + 5] = 0.35
-                state[idx + 6] = 0.50
-                state[idx + 7] = 0.65
+                state[idx + 8] = 0.35
+                state[idx + 9] = 0.50
+                state[idx + 10] = 0.65
             else:
-                state[idx + 5] = self._off_gravity_feats[j, 0]
-                state[idx + 6] = self._off_gravity_feats[j, 1]
-                state[idx + 7] = float(bd.player_threats[j]) / 1.5
-            idx += 8
+                state[idx + 8] = self._off_gravity_feats[j, 0]
+                state[idx + 9] = self._off_gravity_feats[j, 1]
+                state[idx + 10] = float(bd.player_threats[j]) / 1.5
+            idx += self.STATE_OFF_DIM
 
-        # Ball + shot clock (4)
+        # Global Context Token (6): ball_rel_hoop(2), ball_z, shot_clock, epv_total, drive_ep
         state[idx : idx + 2] = (self.ball_pos_curr[:2] - RIGHT_HOOP) * inv_court
         state[idx + 2] = float(np.clip(self.ball_pos_curr[2] / 15.0, 0.0, 1.5))
         state[idx + 3] = float(np.clip(self.poss.shot_clock[self.t] / 24.0, 0.0, 1.0))
-        idx += 4
-
-        # EPV summary (2)
-        state[idx] = bd.epv_total / 1.5
-        state[idx + 1] = bd.drive_ep / 1.5
+        state[idx + 4] = bd.epv_total / 1.5
+        state[idx + 5] = bd.drive_ep / 1.5
         return state

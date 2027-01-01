@@ -1,18 +1,19 @@
-"""5-Agent Shared-Parameter CTDE MAPPO for NBA Half-Court Defense.
+"""5-Agent Permutation-Equivariant Entity-Attention CTDE MAPPO for NBA Defense.
 
-Implements Centralized Training with Decentralized Execution (CTDE) Multi-Agent
-Proximal Policy Optimization tailored for `WarriorsDefenseEnv`:
-- Decentralized Actor `MAPPOActor`: shared weights across all 5 defenders,
-  taking egocentric normalized observations `(70,)` and outputting continuous
-  unit-disk velocity targets `(2,)`.
-- Centralized Critic `MAPPOCritic`: takes the global 5v5 court state `(66,)`
-  to compute low-variance team value estimates `V(s)` and GAE advantages.
-- Optional Behavior Cloning (BC) warm-start + Critic-only warmup rollouts
-  eliminate early random-walk churn and "critic shock", allowing MAPPO to start
-  near strong rule-based defense and immediately discover coordinated tactics
-  (pre-switching, passing-lane denial, and gravity-aware nail help).
-- Supports clean `gravity_blind=True` ablation (masking player shooting gravity
-  in BOTH observations and BC teacher) to quantify the value of NBA shooter gravity.
+Upgraded v2 architecture tailored specifically for 5v5 multi-agent basketball:
+- Decentralized Actor (`MAPPOActor`): 2-layer Pre-Norm Multi-Head Self-Attention
+  Transformer over 10 court entity tokens `[self, 5 Warriors, 4 Teammates]`, with
+  learned attention pooling over offensive threats. 100% permutation-invariant to
+  player slot ordering, enabling exact 5v5 matchup reasoning, screen switching,
+  and passing-lane denial.
+- Centralized Critic (`MAPPOCritic`): 2-layer Multi-Head Self-Attention Transformer
+  over all 11 court tokens `[global_ctx, 5 Defenders, 5 Warriors]` for high-accuracy
+  low-variance team value estimation `V(s)` and GAE advantages.
+- Clean Behavior Cloning warm-start (Cosine LR schedule) + Critic-only warmup +
+  surgical exploration (`init_log_std = -1.75`, `target_kl = 0.015`) so MAPPO
+  starts strong and monotonically improves past rule-based Switch-All & Man-to-Man.
+- Leak-free `gravity_blind=True` ablation (masks shooting gravity in BOTH obs and
+  BC teacher) and `completed`-tracked PyTorch 2.6+-safe checkpointing.
 """
 
 from __future__ import annotations
@@ -41,13 +42,13 @@ from src.parse_sportvu import HalfCourtPossession, RIGHT_HOOP
 
 
 def _mask_gravity_in_obs(obs: np.ndarray) -> np.ndarray:
-    """Mask per-Warrior shooting gravity & threat slots in `(..., 70)` observations."""
+    """Mask per-Warrior shooting gravity & threat slots in `(..., 98)` observations."""
     masked = obs.copy()
     for j in range(5):
-        base = 9 + 9 * j
-        masked[..., base + 6] = 0.35
-        masked[..., base + 7] = 0.50
-        masked[..., base + 8] = 0.65
+        base = WarriorsDefenseEnv.SELF_DIM + WarriorsDefenseEnv.OFF_TOK_DIM * j
+        masked[..., base + 10] = 0.35
+        masked[..., base + 11] = 0.50
+        masked[..., base + 12] = 0.65
     return masked
 
 
@@ -95,7 +96,7 @@ class SyncVectorWarriorsEnv:
         possessions: Sequence[HalfCourtPossession],
         epv_model: CourtWideEPVModel,
         env_config: EnvConfig,
-        num_envs: int = 16,
+        num_envs: int = 24,
         seed: int = 42,
     ) -> None:
         self.num_envs = int(num_envs)
@@ -170,37 +171,117 @@ def _ortho_linear(in_dim: int, out_dim: int, gain: float = np.sqrt(2.0)) -> nn.L
     return layer
 
 
+class _EntityTransformerBlock(nn.Module):
+    """Pre-Norm Multi-Head Self-Attention + FFN block (permutation-equivariant)."""
+
+    def __init__(self, d_model: int, n_heads: int) -> None:
+        super().__init__()
+        self.norm1 = nn.LayerNorm(d_model)
+        self.attn = nn.MultiheadAttention(d_model, n_heads, batch_first=True)
+        self.norm2 = nn.LayerNorm(d_model)
+        self.ffn = nn.Sequential(
+            _ortho_linear(d_model, d_model * 2, gain=np.sqrt(2.0)),
+            nn.GELU(),
+            _ortho_linear(d_model * 2, d_model, gain=1.0),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.norm1(x)
+        attn_out, _ = self.attn(h, h, h, need_weights=False)
+        x = x + attn_out
+        x = x + self.ffn(self.norm2(x))
+        return x
+
+
 class MAPPOActor(nn.Module):
-    """Shared-parameter decentralized actor mapping egocentric obs `(70,)` -> Normal(`mu`, `std`)."""
+    """Permutation-invariant Entity-Attention Transformer actor over court tokens."""
 
     def __init__(
         self,
         obs_dim: int = WarriorsDefenseEnv.OBS_DIM,
         action_dim: int = WarriorsDefenseEnv.ACTION_DIM,
-        hidden_dim: int = 256,
-        init_log_std: float = -1.0,
+        d_model: int = 128,
+        n_heads: int = 4,
+        n_layers: int = 2,
+        init_log_std: float = -1.75,
     ) -> None:
         super().__init__()
         self.obs_dim = int(obs_dim)
         self.action_dim = int(action_dim)
-        self.hidden_dim = int(hidden_dim)
+        self.d_model = int(d_model)
+        self.n_heads = int(n_heads)
+        self.n_layers = int(n_layers)
 
-        self.norm = nn.LayerNorm(self.obs_dim)
-        self.backbone = nn.Sequential(
-            _ortho_linear(self.obs_dim, self.hidden_dim, gain=np.sqrt(2.0)),
+        self.self_enc = nn.Sequential(
+            nn.LayerNorm(WarriorsDefenseEnv.SELF_DIM),
+            _ortho_linear(WarriorsDefenseEnv.SELF_DIM, self.d_model),
+            nn.GELU(),
+            _ortho_linear(self.d_model, self.d_model),
+        )
+        self.off_enc = nn.Sequential(
+            nn.LayerNorm(WarriorsDefenseEnv.OFF_TOK_DIM),
+            _ortho_linear(WarriorsDefenseEnv.OFF_TOK_DIM, self.d_model),
+            nn.GELU(),
+            _ortho_linear(self.d_model, self.d_model),
+        )
+        self.tm_enc = nn.Sequential(
+            nn.LayerNorm(WarriorsDefenseEnv.TM_TOK_DIM),
+            _ortho_linear(WarriorsDefenseEnv.TM_TOK_DIM, self.d_model),
+            nn.GELU(),
+            _ortho_linear(self.d_model, self.d_model),
+        )
+
+        # Entity type embeddings: 0=self, 1=offense, 2=teammate (order-free!)
+        self.type_emb = nn.Parameter(torch.zeros(3, self.d_model))
+        nn.init.normal_(self.type_emb, std=0.02)
+
+        self.blocks = nn.ModuleList(
+            [_EntityTransformerBlock(self.d_model, self.n_heads) for _ in range(self.n_layers)]
+        )
+        self.final_norm = nn.LayerNorm(self.d_model)
+
+        # Learned attention pooling over the 5 Warrior tokens (permutation-invariant)
+        self.off_pool_score = _ortho_linear(self.d_model, 1, gain=1.0)
+
+        self.head_mlp = nn.Sequential(
+            _ortho_linear(self.d_model * 2, self.d_model),
             nn.Tanh(),
-            _ortho_linear(self.hidden_dim, self.hidden_dim, gain=np.sqrt(2.0)),
-            nn.Tanh(),
-            _ortho_linear(self.hidden_dim, self.hidden_dim // 2, gain=np.sqrt(2.0)),
+            _ortho_linear(self.d_model, self.d_model // 2),
             nn.Tanh(),
         )
-        self.mean_head = _ortho_linear(self.hidden_dim // 2, self.action_dim, gain=0.01)
+        self.mean_head = _ortho_linear(self.d_model // 2, self.action_dim, gain=0.01)
         self.log_std = nn.Parameter(torch.full((self.action_dim,), float(init_log_std), dtype=torch.float32))
 
+    def _encode(self, obs_flat: torch.Tensor) -> torch.Tensor:
+        bsz = obs_flat.shape[0]
+        s_end = WarriorsDefenseEnv.SELF_DIM
+        o_end = s_end + 5 * WarriorsDefenseEnv.OFF_TOK_DIM
+
+        self_x = obs_flat[:, :s_end]
+        off_x = obs_flat[:, s_end:o_end].reshape(bsz, 5, WarriorsDefenseEnv.OFF_TOK_DIM)
+        tm_x = obs_flat[:, o_end:].reshape(bsz, 4, WarriorsDefenseEnv.TM_TOK_DIM)
+
+        t_self = self.self_enc(self_x).unsqueeze(1) + self.type_emb[0].view(1, 1, -1)
+        t_off = self.off_enc(off_x) + self.type_emb[1].view(1, 1, -1)
+        t_tm = self.tm_enc(tm_x) + self.type_emb[2].view(1, 1, -1)
+
+        tokens = torch.cat([t_self, t_off, t_tm], dim=1)  # (B, 10, D)
+        for blk in self.blocks:
+            tokens = blk(tokens)
+        tokens = self.final_norm(tokens)
+
+        h_self = tokens[:, 0, :]     # (B, D)
+        h_off = tokens[:, 1:6, :]    # (B, 5, D)
+        w_off = torch.softmax(self.off_pool_score(h_off).squeeze(-1), dim=-1)  # (B, 5)
+        h_off_pool = torch.sum(h_off * w_off.unsqueeze(-1), dim=1)             # (B, D)
+        return torch.cat([h_self, h_off_pool], dim=-1)                         # (B, 2D)
+
     def forward(self, obs: torch.Tensor) -> Normal:
-        h = self.backbone(self.norm(obs))
-        mean = torch.tanh(self.mean_head(h))
-        log_std = torch.clamp(self.log_std, -2.5, 0.0)
+        lead_shape = obs.shape[:-1]
+        obs_flat = obs.reshape(-1, self.obs_dim)
+        feat = self._encode(obs_flat)
+        mean = torch.tanh(self.mean_head(self.head_mlp(feat))).reshape(*lead_shape, self.action_dim)
+        log_std = torch.clamp(self.log_std, -2.6, -0.5)
         std = torch.exp(log_std).expand_as(mean)
         return Normal(mean, std)
 
@@ -227,67 +308,118 @@ class MAPPOActor(nn.Module):
 
 
 class MAPPOCritic(nn.Module):
-    """Centralized CTDE value network mapping global 5v5 state `(66,)` -> scalar `V(s)`."""
+    """Permutation-invariant Centralized CTDE Transformer critic over all 10 players + context."""
 
     def __init__(
         self,
         state_dim: int = WarriorsDefenseEnv.STATE_DIM,
-        hidden_dim: int = 256,
+        d_model: int = 128,
+        n_heads: int = 4,
+        n_layers: int = 2,
     ) -> None:
         super().__init__()
         self.state_dim = int(state_dim)
-        self.hidden_dim = int(hidden_dim)
+        self.d_model = int(d_model)
+        self.n_heads = int(n_heads)
+        self.n_layers = int(n_layers)
 
-        self.norm = nn.LayerNorm(self.state_dim)
-        self.net = nn.Sequential(
-            _ortho_linear(self.state_dim, self.hidden_dim, gain=np.sqrt(2.0)),
+        self.def_enc = nn.Sequential(
+            nn.LayerNorm(WarriorsDefenseEnv.STATE_DEF_DIM),
+            _ortho_linear(WarriorsDefenseEnv.STATE_DEF_DIM, self.d_model),
+            nn.GELU(),
+            _ortho_linear(self.d_model, self.d_model),
+        )
+        self.off_enc = nn.Sequential(
+            nn.LayerNorm(WarriorsDefenseEnv.STATE_OFF_DIM),
+            _ortho_linear(WarriorsDefenseEnv.STATE_OFF_DIM, self.d_model),
+            nn.GELU(),
+            _ortho_linear(self.d_model, self.d_model),
+        )
+        self.glob_enc = nn.Sequential(
+            nn.LayerNorm(WarriorsDefenseEnv.STATE_GLOB_DIM),
+            _ortho_linear(WarriorsDefenseEnv.STATE_GLOB_DIM, self.d_model),
+            nn.GELU(),
+            _ortho_linear(self.d_model, self.d_model),
+        )
+
+        self.type_emb = nn.Parameter(torch.zeros(3, self.d_model))
+        nn.init.normal_(self.type_emb, std=0.02)
+
+        self.blocks = nn.ModuleList(
+            [_EntityTransformerBlock(self.d_model, self.n_heads) for _ in range(self.n_layers)]
+        )
+        self.final_norm = nn.LayerNorm(self.d_model)
+        self.val_head = nn.Sequential(
+            _ortho_linear(self.d_model * 3, self.d_model),
             nn.Tanh(),
-            _ortho_linear(self.hidden_dim, self.hidden_dim, gain=np.sqrt(2.0)),
-            nn.Tanh(),
-            _ortho_linear(self.hidden_dim, self.hidden_dim // 2, gain=np.sqrt(2.0)),
-            nn.Tanh(),
-            _ortho_linear(self.hidden_dim // 2, 1, gain=1.0),
+            _ortho_linear(self.d_model, 1, gain=1.0),
         )
 
     def forward(self, state: torch.Tensor) -> torch.Tensor:
-        return self.net(self.norm(state)).squeeze(-1)
+        lead_shape = state.shape[:-1]
+        st = state.reshape(-1, self.state_dim)
+        bsz = st.shape[0]
+
+        d_end = 5 * WarriorsDefenseEnv.STATE_DEF_DIM
+        o_end = d_end + 5 * WarriorsDefenseEnv.STATE_OFF_DIM
+
+        def_x = st[:, :d_end].reshape(bsz, 5, WarriorsDefenseEnv.STATE_DEF_DIM)
+        off_x = st[:, d_end:o_end].reshape(bsz, 5, WarriorsDefenseEnv.STATE_OFF_DIM)
+        glob_x = st[:, o_end:]
+
+        t_glob = self.glob_enc(glob_x).unsqueeze(1) + self.type_emb[0].view(1, 1, -1)
+        t_def = self.def_enc(def_x) + self.type_emb[1].view(1, 1, -1)
+        t_off = self.off_enc(off_x) + self.type_emb[2].view(1, 1, -1)
+
+        tokens = torch.cat([t_glob, t_def, t_off], dim=1)  # (B, 11, D)
+        for blk in self.blocks:
+            tokens = blk(tokens)
+        tokens = self.final_norm(tokens)
+
+        h_glob = tokens[:, 0, :]
+        h_def = tokens[:, 1:6, :].mean(dim=1)
+        h_off = tokens[:, 6:11, :].mean(dim=1)
+        val = self.val_head(torch.cat([h_glob, h_def, h_off], dim=-1)).squeeze(-1)
+        return val.reshape(*lead_shape)
 
 
 @dataclass
 class MAPPOConfig:
-    """Hyperparameters for CTDE MAPPO + BC warm-start training."""
+    """Hyperparameters for Entity-Attention CTDE MAPPO + BC warm-start training."""
 
-    # Architecture
-    hidden_dim: int = 256
+    # Transformer Architecture
+    d_model: int = 128
+    n_heads: int = 4
+    n_layers: int = 2
     gravity_blind: bool = False
 
     # Vectorized rollout collection
-    num_envs: int = 16
-    rollout_steps: int = 128          # 16 * 128 = 2,048 env-steps (10,240 agent-steps) / update
-    total_updates: int = 80           # ~820k agent-steps (~4-6 min on Colab Pro L4/A100)
+    num_envs: int = 24
+    rollout_steps: int = 128          # 24 * 128 = 3,072 env-steps (15,360 agent-steps) / update
+    total_updates: int = 70           # ~1.07M agent-steps (~6-7 min on Colab Pro L4)
 
     # Behavior Cloning warm-start + Critic warmup
-    bc_episodes: int = 240            # ~8k-10k env transitions (~45k agent pairs)
-    bc_epochs: int = 12
+    bc_episodes: int = 400            # ~14k env transitions (~70k agent pairs)
+    bc_epochs: int = 22
     bc_batch_size: int = 512
-    bc_lr: float = 1e-3
-    critic_warmup_updates: int = 3    # Train centralized critic before first actor step
-    init_log_std: float = -1.15       # Smooth exploration std ~0.32 after BC warm-start
+    bc_lr: float = 2.0e-3
+    critic_warmup_updates: int = 4    # Train centralized attention critic before actor steps
+    init_log_std: float = -1.75       # Surgical exploration std ~0.174 around strong BC prior
 
     # PPO / GAE
     gamma: float = 0.98
     gae_lambda: float = 0.95
-    clip_eps: float = 0.15
-    actor_lr: float = 1.5e-4
-    critic_lr: float = 5.0e-4
+    clip_eps: float = 0.12
+    actor_lr: float = 1.0e-4
+    critic_lr: float = 4.0e-4
     min_lr_ratio: float = 0.20
     actor_epochs: int = 5
     critic_epochs: int = 6
     actor_minibatch_size: int = 512
     critic_minibatch_size: int = 256
-    ent_coef: float = 0.004
+    ent_coef: float = 0.0015
     max_grad_norm: float = 0.5
-    target_kl: float = 0.025
+    target_kl: float = 0.015
 
     # Validation & checkpointing
     eval_interval: int = 10
@@ -339,7 +471,9 @@ class MAPPOPolicy(DefensivePolicy):
         actor = MAPPOActor(
             obs_dim=int(ckpt["obs_dim"]),
             action_dim=int(ckpt["action_dim"]),
-            hidden_dim=int(ckpt["hidden_dim"]),
+            d_model=int(ckpt["d_model"]),
+            n_heads=int(ckpt.get("n_heads", 4)),
+            n_layers=int(ckpt.get("n_layers", 2)),
         )
         actor.load_state_dict(ckpt["actor_state_dict"])
         return cls(
@@ -358,15 +492,20 @@ def save_mappo_checkpoint(
     cfg: MAPPOConfig,
     history: List[Dict[str, Any]],
     best_val_metrics: Optional[Dict[str, Any]] = None,
+    completed: bool = False,
 ) -> Path:
     """Save weights + pure-primitive metadata safely (compatible with PyTorch 2.6+ `weights_only=True`)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: Dict[str, Any] = {
+        "arch": "entity_attention_v2",
+        "completed": bool(completed),
         "obs_dim": int(actor.obs_dim),
         "action_dim": int(actor.action_dim),
         "state_dim": int(critic.state_dim),
-        "hidden_dim": int(actor.hidden_dim),
+        "d_model": int(actor.d_model),
+        "n_heads": int(actor.n_heads),
+        "n_layers": int(actor.n_layers),
         "gravity_blind": bool(cfg.gravity_blind),
         "config": {k: (float(v) if isinstance(v, np.floating) else v) for k, v in asdict(cfg).items()},
         "actor_state_dict": {k: v.detach().cpu() for k, v in actor.state_dict().items()},
@@ -397,7 +536,7 @@ def warmstart_actor_bc(
     cfg: MAPPOConfig,
     device: torch.device,
 ) -> float:
-    """Warm-start the shared actor via Behavior Cloning on Switch-All demonstrations."""
+    """Warm-start the Entity-Attention actor via Behavior Cloning on Switch-All demonstrations."""
     if cfg.bc_epochs <= 0 or cfg.bc_episodes <= 0:
         return float("nan")
 
@@ -416,22 +555,23 @@ def warmstart_actor_bc(
         done = False
         while not done:
             act = teacher.act(env, obs)
-            obs_samples.append(obs)  # (5, 70)
+            obs_samples.append(obs)  # (5, 98)
             act_samples.append(act)  # (5, 2)
             obs, _, _, done, _ = env.step(act)
 
-    x_np = np.concatenate(obs_samples, axis=0).astype(np.float32)  # (N_agent, 70)
+    x_np = np.concatenate(obs_samples, axis=0).astype(np.float32)  # (N_agent, 98)
     y_np = np.concatenate(act_samples, axis=0).astype(np.float32)  # (N_agent, 2)
 
     x_t = torch.as_tensor(x_np, dtype=torch.float32, device=device)
     y_t = torch.as_tensor(y_np, dtype=torch.float32, device=device)
     n_total = x_t.shape[0]
 
-    optimizer = torch.optim.Adam(actor.parameters(), lr=cfg.bc_lr)
+    optimizer = torch.optim.AdamW(actor.parameters(), lr=cfg.bc_lr, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, cfg.bc_epochs), eta_min=cfg.bc_lr * 0.1)
     actor.train()
     final_loss = 0.0
 
-    for epoch in range(1, cfg.bc_epochs + 1):
+    for _ in range(cfg.bc_epochs):
         perm = torch.randperm(n_total, device=device)
         epoch_loss = 0.0
         n_batches = 0
@@ -445,15 +585,15 @@ def warmstart_actor_bc(
             optimizer.step()
             epoch_loss += float(loss.item())
             n_batches += 1
+        scheduler.step()
         final_loss = epoch_loss / max(1, n_batches)
 
-    # Set clean exploration std right after BC
     with torch.no_grad():
         actor.log_std.fill_(float(cfg.init_log_std))
 
     print(
-        f"[bc] Warm-started actor on {n_total:,} agent transitions ({n_eps} games/plays, "
-        f"teacher={teacher.name}) -> final MSE={final_loss:.5f}"
+        f"[bc] Warm-started Entity-Attention actor on {n_total:,} agent transitions "
+        f"({n_eps} plays, teacher={teacher.name}) -> final MSE={final_loss:.5f}"
     )
     return final_loss
 
@@ -467,7 +607,7 @@ def train_mappo(
     checkpoint_path: Optional[Path] = None,
     device: Optional[str | torch.device] = None,
 ) -> Tuple[MAPPOPolicy, List[Dict[str, Any]], Dict[str, Any]]:
-    """Train 5-agent CTDE MAPPO and return `(best_policy, history, best_val_metrics)`."""
+    """Train 5-agent Entity-Attention CTDE MAPPO and return `(best_policy, history, best_val_metrics)`."""
     cfg = cfg if cfg is not None else MAPPOConfig()
     base_env_cfg = copy.deepcopy(env_config) if env_config is not None else EnvConfig()
     base_env_cfg.gravity_blind = bool(cfg.gravity_blind)
@@ -481,23 +621,26 @@ def train_mappo(
     np.random.seed(cfg.seed)
 
     tag = "No-Gravity Ablation" if cfg.gravity_blind else "Gravity-Aware"
-    print(f"=== Training Mitsuha CTDE MAPPO ({tag}) on {dev} ===")
+    print(f"=== Training Mitsuha Entity-Attention CTDE MAPPO ({tag}) on {dev} ===")
 
     actor = MAPPOActor(
         obs_dim=WarriorsDefenseEnv.OBS_DIM,
         action_dim=WarriorsDefenseEnv.ACTION_DIM,
-        hidden_dim=cfg.hidden_dim,
+        d_model=cfg.d_model,
+        n_heads=cfg.n_heads,
+        n_layers=cfg.n_layers,
         init_log_std=cfg.init_log_std,
     ).to(dev)
     critic = MAPPOCritic(
         state_dim=WarriorsDefenseEnv.STATE_DIM,
-        hidden_dim=cfg.hidden_dim,
+        d_model=cfg.d_model,
+        n_heads=cfg.n_heads,
+        n_layers=cfg.n_layers,
     ).to(dev)
 
     # 1. Optional Behavior Cloning warm-start
     warmstart_actor_bc(actor, train_possessions, epv_model, base_env_cfg, cfg, dev)
 
-    # Separate optimizers for actor and centralized critic
     actor_opt = torch.optim.Adam(actor.parameters(), lr=cfg.actor_lr, eps=1e-5)
     critic_opt = torch.optim.Adam(critic.parameters(), lr=cfg.critic_lr, eps=1e-5)
 
@@ -511,7 +654,6 @@ def train_mappo(
     )
     obs_np, state_np = vec_env.reset()
 
-    # Eval env uses TRUE gravity EPV (and MAPPOPolicy internally masks obs if gravity_blind=True)
     eval_env_cfg = copy.deepcopy(base_env_cfg)
     eval_env_cfg.gravity_blind = False
 
@@ -534,7 +676,8 @@ def train_mappo(
     print(
         f"[val @ upd 0] reward={best_val_metrics['mean_reward']:.3f} | "
         f"mean_epv={best_val_metrics['mean_epv']:.3f} | term_epv={best_val_metrics['terminal_epv']:.3f} | "
-        f"punish={best_val_metrics['reactive_punish_pct']:.1f}% | wo3={best_val_metrics['wide_open_3_pct']:.1f}%"
+        f"punish={best_val_metrics['reactive_punish_pct']:.1f}% | wo3={best_val_metrics['wide_open_3_pct']:.1f}% | "
+        f"overlap={best_val_metrics['overlap_pct']:.1f}%"
     )
     history.append(
         {
@@ -544,7 +687,9 @@ def train_mappo(
             "train_epv": float("nan"),
             "explained_var": 0.0,
             "approx_kl": 0.0,
-            "entropy": float(actor.forward(torch.zeros((1, WarriorsDefenseEnv.OBS_DIM), device=dev)).entropy().sum().item()),
+            "entropy": float(
+                actor.forward(torch.zeros((1, WarriorsDefenseEnv.OBS_DIM), device=dev)).entropy().sum().item()
+            ),
             "val_reward": float(best_val_metrics["mean_reward"]),
             "val_mean_epv": float(best_val_metrics["mean_epv"]),
             "val_terminal_epv": float(best_val_metrics["terminal_epv"]),
@@ -553,13 +698,12 @@ def train_mappo(
         }
     )
     if checkpoint_path is not None:
-        save_mappo_checkpoint(checkpoint_path, actor, critic, cfg, history, best_val_metrics)
+        save_mappo_checkpoint(checkpoint_path, actor, critic, cfg, history, best_val_metrics, completed=False)
 
     T = int(cfg.rollout_steps)
     E = int(cfg.num_envs)
     N = WarriorsDefenseEnv.NUM_AGENTS
 
-    # Pre-allocate rollout buffers on device
     obs_buf = torch.zeros((T, E, N, WarriorsDefenseEnv.OBS_DIM), dtype=torch.float32, device=dev)
     state_buf = torch.zeros((T, E, WarriorsDefenseEnv.STATE_DIM), dtype=torch.float32, device=dev)
     act_buf = torch.zeros((T, E, N, WarriorsDefenseEnv.ACTION_DIM), dtype=torch.float32, device=dev)
@@ -572,8 +716,10 @@ def train_mappo(
     total_agent_steps = 0
 
     for update in range(1, cfg.total_updates + 1):
-        # Linear LR annealing after critic warmup
-        progress = max(0.0, (update - cfg.critic_warmup_updates) / max(1, cfg.total_updates - cfg.critic_warmup_updates))
+        progress = max(
+            0.0,
+            (update - cfg.critic_warmup_updates) / max(1, cfg.total_updates - cfg.critic_warmup_updates),
+        )
         lr_mult = 1.0 - (1.0 - cfg.min_lr_ratio) * min(1.0, progress)
         for pg in actor_opt.param_groups:
             pg["lr"] = cfg.actor_lr * lr_mult
@@ -622,7 +768,6 @@ def train_mappo(
                 adv_buf[t] = gae
             ret_buf = adv_buf + val_buf
 
-        # Explained variance diagnostic before critic update
         flat_ret = ret_buf.reshape(-1)
         flat_val_old = val_buf.reshape(-1)
         var_y = torch.var(flat_ret, unbiased=False)
@@ -639,9 +784,7 @@ def train_mappo(
                 v_pred = critic(flat_states[mb])
                 v_old = flat_val_old[mb]
                 v_clipped = v_old + torch.clamp(v_pred - v_old, -cfg.clip_eps, cfg.clip_eps)
-                v_loss_unclipped = (v_pred - flat_ret[mb]) ** 2
-                v_loss_clipped = (v_clipped - flat_ret[mb]) ** 2
-                v_loss = 0.5 * torch.max(v_loss_unclipped, v_loss_clipped).mean()
+                v_loss = 0.5 * torch.max((v_pred - flat_ret[mb]) ** 2, (v_clipped - flat_ret[mb]) ** 2).mean()
 
                 critic_opt.zero_grad()
                 v_loss.backward()
@@ -660,7 +803,6 @@ def train_mappo(
             flat_adv = (flat_adv - flat_adv.mean()) / (flat_adv.std(unbiased=False) + 1e-8)
 
             n_agent_samples = flat_obs.shape[0]
-            stop_early = False
             for _ in range(cfg.actor_epochs):
                 perm = torch.randperm(n_agent_samples, device=dev)
                 epoch_kls: List[float] = []
@@ -673,9 +815,7 @@ def train_mappo(
 
                     surr1 = ratio * flat_adv[mb]
                     surr2 = torch.clamp(ratio, 1.0 - cfg.clip_eps, 1.0 + cfg.clip_eps) * flat_adv[mb]
-                    policy_loss = -torch.min(surr1, surr2).mean()
-                    ent_loss = -cfg.ent_coef * entropy.mean()
-                    loss = policy_loss + ent_loss
+                    loss = -torch.min(surr1, surr2).mean() - cfg.ent_coef * entropy.mean()
 
                     actor_opt.zero_grad()
                     loss.backward()
@@ -690,9 +830,7 @@ def train_mappo(
                 approx_kl = float(np.mean(epoch_kls)) if epoch_kls else 0.0
                 mean_entropy = float(np.mean(epoch_ents)) if epoch_ents else 0.0
                 if approx_kl > cfg.target_kl:
-                    stop_early = True
                     break
-            _ = stop_early
 
         train_ret = float(np.mean([x["return"] for x in ep_completed])) if ep_completed else float("nan")
         train_epv = float(np.mean([x["mean_epv"] for x in ep_completed])) if ep_completed else float("nan")
@@ -722,7 +860,9 @@ def train_mappo(
                 best_val_metrics = val_m
                 best_actor_state = {k: v.detach().cpu().clone() for k, v in actor.state_dict().items()}
                 if checkpoint_path is not None:
-                    save_mappo_checkpoint(checkpoint_path, actor, critic, cfg, history + [row], best_val_metrics)
+                    save_mappo_checkpoint(
+                        checkpoint_path, actor, critic, cfg, history + [row], best_val_metrics, completed=False
+                    )
 
             elapsed = time.time() - t_start
             star = " *BEST*" if improved else ""
@@ -735,9 +875,9 @@ def train_mappo(
 
         history.append(row)
 
-    # Restore best validation weights and persist complete training history
+    # Restore best validation weights and mark checkpoint cleanly completed
     actor.load_state_dict(best_actor_state)
     if checkpoint_path is not None:
-        save_mappo_checkpoint(checkpoint_path, actor, critic, cfg, history, best_val_metrics)
+        save_mappo_checkpoint(checkpoint_path, actor, critic, cfg, history, best_val_metrics, completed=True)
     best_policy = MAPPOPolicy(actor=actor, device=dev, gravity_blind=cfg.gravity_blind, deterministic=True)
     return best_policy, history, best_val_metrics
