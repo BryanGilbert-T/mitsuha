@@ -20,13 +20,14 @@ warriors:
     203105: { name: "Festus Ezeli", jersey: "31", pos: "C" }
 
 sportvu:
-  hf_dataset: "dcayton/nba_tracking_data_15_16"
-  hf_config: "large"          # Stream 'large' to collect Warriors games without downloading all 600+ games
+  primary_mirror: "https://raw.githubusercontent.com/sealneaward/nba-movement-data/master/data"
+  fallback_mirror: "https://raw.githubusercontent.com/linouk23/NBA-Player-Movements/master/data/2016.NBA.Raw.SportVU.Game.Logs"
+  total_gsw_games_available: 42
   raw_hz: 25
   target_hz: 5                # Downsample 25 Hz -> 5 Hz (dt = 0.2s)
   min_duration_sec: 3.0       # Minimum half-court possession length (15 frames at 5 Hz)
   max_duration_sec: 20.0      # Maximum half-court possession length (100 frames at 5 Hz)
-  max_games_week1: 15         # Good target for ~1,200-1,800 half-court Warriors possessions
+  max_games_week1: 15         # Good target for ~1,200-1,500 half-court Warriors possessions
 
 court:
   length_ft: 94.0

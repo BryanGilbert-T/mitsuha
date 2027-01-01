@@ -6,11 +6,11 @@ pyarrow>=14.0.0
 pyyaml>=6.0.1
 tqdm>=4.66.0
 
-# NBA data & Hugging Face tracking
-datasets>=2.19.0
-huggingface_hub>=0.23.0
+# NBA data & SportVU archive extraction
+py7zr>=0.21.0
 nba_api>=1.4.1
 requests>=2.31.0
+huggingface_hub>=0.23.0
 
 # Visualization & animation
 matplotlib>=3.8.0

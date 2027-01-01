@@ -17,7 +17,9 @@ from src.fetch_nba_stats import build_fallback_gravity_df
 from src.parse_sportvu import (
     COURT_LEN,
     COURT_WID,
+    GSW_2015_16_ARCHIVES,
     GSW_TEAM_ID,
+    build_sportvu_mirror_urls,
     generate_sample_warriors_play,
     load_possessions_npz,
     mirror_to_right_halfcourt,
@@ -131,8 +133,99 @@ def test_render_sample_animation() -> None:
         assert result.exists() and result.stat().st_size > 10_000
 
 
+def test_dead_ball_and_shot_clock_reset_filtering() -> None:
+    """Verify frozen dead-ball events are dropped and shot-clock resets split cleanly."""
+    off_ids = [201939, 202691, 203110, 203084, 2738]
+    def_ids = [101, 102, 103, 104, 105]
+
+    def _make_coords(ball_x: float) -> list:
+        coords = [[-1, -1, ball_x, 25.0, 4.5]]
+        for idx, pid in enumerate(off_ids):
+            px = ball_x if idx == 0 else 72.0 + idx * 2.0
+            py = 25.0 if idx == 0 else 8.0 + idx * 8.0
+            coords.append([GSW_TEAM_ID, pid, px, py, 0.0])
+        for idx, pid in enumerate(def_ids):
+            dx = ball_x + 3.5 if idx == 0 else 75.5 + idx * 2.0
+            dy = 25.0 if idx == 0 else 9.0 + idx * 7.5
+            coords.append([1610612738, pid, dx, dy, 0.0])
+        return coords
+
+    base_event = {
+        "eventId": "1",
+        "home": {"teamid": GSW_TEAM_ID, "players": []},
+        "visitor": {"teamid": 1610612738, "players": []},
+    }
+
+    # 1. Dead ball (frozen game_clock = 720.0) should be rejected
+    dead_moments = [[1, 100.0 + k / 25.0, 720.0, 24.0, 1, _make_coords(70.0)] for k in range(100)]
+    assert parse_sportvu_event({**base_event, "moments": dead_moments}, game_id="0021500001") is None
+
+    # 2. Shot-clock reset mid-event: 2.0s short run then reset to 24.0s + 4.0s clean run
+    mixed_moments = []
+    for k in range(50):  # 2.0s (too short)
+        t = k / 25.0
+        mixed_moments.append([1, 200.0 + t, 500.0 - t, 5.0 - t, 1, _make_coords(70.0)])
+    for k in range(100):  # 4.0s after shot-clock reset -> 20 frames at 5 Hz
+        t = k / 25.0
+        mixed_moments.append([1, 202.0 + t, 498.0 - t, 24.0 - t, 1, _make_coords(74.0)])
+    poss = parse_sportvu_event({**base_event, "eventId": "2", "moments": mixed_moments}, game_id="0021500001")
+    assert poss is not None
+    assert poss.num_frames == 20
+    assert float(poss.shot_clock[0]) >= 23.0
+    assert float(poss.shot_clock[-1]) <= 20.5
+
+
+def test_dict_moment_format_compatibility() -> None:
+    """Verify dict-structured moments (ball_coordinates / player_coordinates) parse cleanly."""
+    off_ids = [201939, 202691, 203110, 203084, 2738]
+    def_ids = [101, 102, 103, 104, 105]
+    moments = []
+    for k in range(100):
+        t = k / 25.0
+        players = [
+            {"teamid": GSW_TEAM_ID, "playerid": pid, "x": 70.0 + idx * 1.5, "y": 10.0 + idx * 7.0, "z": 0.0}
+            for idx, pid in enumerate(off_ids)
+        ] + [
+            {"teamid": 1610612738, "playerid": pid, "x": 74.0 + idx * 1.5, "y": 11.0 + idx * 6.5, "z": 0.0}
+            for idx, pid in enumerate(def_ids)
+        ]
+        moments.append(
+            {
+                "quarter": 2,
+                "game_clock": 400.0 - t,
+                "shot_clock": 16.0 - t,
+                "ball_coordinates": {"x": 70.0, "y": 10.0, "z": 4.2},
+                "player_coordinates": players,
+            }
+        )
+    ev = {
+        "event_info": {"id": "77"},
+        "home": {"teamid": GSW_TEAM_ID, "players": []},
+        "visitor": {"teamid": 1610612738, "players": []},
+        "moments": moments,
+    }
+    poss = parse_sportvu_event(ev, game_id="0021500002")
+    assert poss is not None
+    assert poss.possession_id == "0021500002_77"
+    assert poss.num_frames == 20
+
+
+def test_gsw_archive_catalog_and_mirrors() -> None:
+    """Verify the embedded 2015-16 GSW archive catalog and fallback mirror URLs."""
+    assert len(GSW_2015_16_ARCHIVES) == 42
+    assert len(set(GSW_2015_16_ARCHIVES)) == 42
+    assert all("GSW" in name and name.endswith(".7z") for name in GSW_2015_16_ARCHIVES)
+    tor_urls = build_sportvu_mirror_urls("12.05.2015.GSW.at.TOR.7z")
+    assert len(tor_urls) == 2
+    assert tor_urls[0].endswith("/data/12.05.2015.GSW.at.TOR.7z")
+    assert tor_urls[1].endswith("/2016.NBA.Raw.SportVU.Game.Logs12.05.2015.GSW.at.TOR.7z")
+
+
 if __name__ == "__main__":
     test_parse_sportvu_event()
+    test_dead_ball_and_shot_clock_reset_filtering()
+    test_dict_moment_format_compatibility()
+    test_gsw_archive_catalog_and_mirrors()
     test_mirror_to_right_halfcourt()
     test_save_and_load_npz()
     test_fallback_gravity_table()

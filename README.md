@@ -31,7 +31,7 @@ mitsuha/
 2. Create a folder `mitsuha/` in your Google Drive (`MyDrive/mitsuha/`).
 3. Open `notebooks/01_day1_quickstart.ipynb` in Colab Pro (**CPU** or **L4** runtime is plenty for Week 1) and run all cells to:
    - Fetch and cache 2015–16 Warriors shooter gravity tables (`warriors_gravity.parquet`).
-   - Stream real 2015–16 Warriors SportVU possessions (`dcayton/nba_tracking_data_15_16`) or load raw JSON logs (`sealneaward/nba-movement-data`).
+   - Download and parse real 2015–16 Warriors SportVU `.7z` game logs directly from the public mirrors (`sealneaward/nba-movement-data` / `linouk23/NBA-Player-Movements` — all 42 archived 73–9 season games, ~6 MB each).
    - Render your first animated 73–9 Golden State Warriors half-court play!
 
 ---
