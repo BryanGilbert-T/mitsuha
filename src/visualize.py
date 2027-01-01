@@ -232,22 +232,30 @@ def animate_possession(
     title: Optional[str] = None,
     fps: int = 5,
 ) -> Path:
-    """Render an entire half-court possession to a crisp animated GIF."""
+    """Render an entire half-court possession to a crisp fixed-canvas animated GIF."""
     output_gif_path = Path(output_gif_path)
     output_gif_path.parent.mkdir(parents=True, exist_ok=True)
 
     frames = []
-    fig, ax = plt.subplots(figsize=(7.5, 7.8), dpi=110)
+    fig, ax = plt.subplots(figsize=(7.6, 8.2), dpi=110)
     fig.patch.set_facecolor(BG_COLOR)
+    # Fixed subplot margins guarantee identical (W, H) pixels on every frame (no GIF stride shear)
+    fig.subplots_adjust(left=0.03, right=0.97, top=0.87, bottom=0.05)
 
     try:
+        base_size = None
         for i in range(poss.num_frames):
             threats = threat_scores_seq[i] if threat_scores_seq is not None else None
             render_frame(poss, i, ghost_def_pos=ghost_def_pos, threat_scores=threats, title=title, ax=ax)
             buf = io.BytesIO()
-            fig.savefig(buf, format="png", facecolor=BG_COLOR, bbox_inches="tight", pad_inches=0.15)
+            fig.savefig(buf, format="png", facecolor=BG_COLOR)
             buf.seek(0)
-            frames.append(Image.open(buf).convert("RGB"))
+            img = Image.open(buf).convert("RGB")
+            if base_size is None:
+                base_size = img.size
+            elif img.size != base_size:
+                img = img.resize(base_size, Image.Resampling.LANCZOS)
+            frames.append(img)
             buf.close()
     finally:
         plt.close(fig)

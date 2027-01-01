@@ -12,13 +12,12 @@ nba_api>=1.4.1
 requests>=2.31.0
 huggingface_hub>=0.23.0
 
-# Visualization & animation
+# Visualization, animation & Hugging Face Space UI
 matplotlib>=3.8.0
 Pillow>=10.0.0
 plotly>=5.20.0
+gradio>=4.40.0
 
-# Week 2-3 ML & RL (installed upfront for Colab convenience)
+# Week 2-3 ML & RL
 torch>=2.2.0
 scikit-learn>=1.4.0
-xgboost>=2.0.0
-wandb>=0.17.0

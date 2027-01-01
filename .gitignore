@@ -20,6 +20,15 @@ wandb/
 *.mp4
 *.gif
 
+# Keep compact curated demo bundle tracked for Hugging Face Space
+!demo_assets/
+!demo_assets/*.npz
+!demo_assets/*.parquet
+!demo_assets/*.pt
+!demo_assets/*.csv
+!demo_assets/*.json
+!demo_assets/*.png
+
 # OS & editor
 .DS_Store
 Thumbs.db
